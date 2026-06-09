@@ -350,6 +350,73 @@ function renderSheet(){
   </div>`;
 }
 
+/* ---------- repo sync: read/write watch-config.json via GitHub API ---------- */
+function pat(){return localStorage.getItem("ghr_pat_v1")||"";}
+function repoInfo(){
+  const m=location.hostname.match(/^([^.]+)\.github\.io$/);
+  const seg=location.pathname.split("/").filter(Boolean);
+  if(m)return {owner:m[1],repo:seg.length?seg[0]:m[1]+".github.io"};
+  return null;
+}
+function ghHeaders(){return {Accept:"application/vnd.github+json",Authorization:"Bearer "+pat()};}
+const b64e=s=>btoa(unescape(encodeURIComponent(s)));
+const b64d=s=>decodeURIComponent(escape(atob(s.replace(/\n/g,""))));
+async function cfgRead(){
+  const ri=repoInfo();
+  if(pat()&&ri){
+    try{
+      const r=await fetch(`https://api.github.com/repos/${ri.owner}/${ri.repo}/contents/watch-config.json`,{headers:ghHeaders()});
+      if(r.ok){const j=await r.json();return {cfg:JSON.parse(b64d(j.content)),sha:j.sha};}
+    }catch(e){}
+  }
+  try{
+    const r=await fetch("./watch-config.json",{cache:"no-store"});
+    if(r.ok)return {cfg:await r.json(),sha:null};
+  }catch(e){}
+  return {cfg:null,sha:null};
+}
+async function cfgWrite(mut){
+  const ri=repoInfo();
+  if(!pat()||!ri){toast("Add a GitHub token in Settings first");return false;}
+  try{
+    const {cfg,sha}=await cfgRead();
+    const c=cfg||{keywords:[],follow:[]};
+    if(!Array.isArray(c.follow))c.follow=[];
+    if(!Array.isArray(c.keywords))c.keywords=[];
+    mut(c);
+    const body={message:"Update watch-config from Radar app",content:b64e(JSON.stringify(c,null,2))};
+    if(sha)body.sha=sha;
+    const r=await fetch(`https://api.github.com/repos/${ri.owner}/${ri.repo}/contents/watch-config.json`,
+      {method:"PUT",headers:ghHeaders(),body:JSON.stringify(body)});
+    if(r.ok){STATE.followCfg=c;toast("Synced to GitHub ✓");return true;}
+    toast("Sync failed ("+r.status+") — check token scope");return false;
+  }catch(e){toast("Sync failed — network error");return false;}
+}
+
+/* ---------- followed people ---------- */
+async function loadPeople(force){
+  if(force){STATE.people=null;}
+  if(STATE.peopleLoading)return;
+  STATE.peopleLoading=true;renderMain();
+  try{
+    const {cfg}=await cfgRead();
+    STATE.followCfg=cfg;
+    const users=((cfg&&cfg.follow)||[]).slice(0,10);
+    STATE.people=await Promise.all(users.map(async login=>{
+      try{
+        const repos=await fetch("https://api.github.com/users/"+encodeURIComponent(login)+"/repos?sort=pushed&per_page=3",
+          {headers:{Accept:"application/vnd.github+json"}}).then(r=>{if(!r.ok)throw 0;return r.json();});
+        return {login,
+          avatar:repos[0]&&repos[0].owner?repos[0].owner.avatar_url+"&s=120":null,
+          repos:repos.map(it=>({full_name:it.full_name,url:it.html_url,desc:it.description||"",
+            lang:it.language||null,stars:it.stargazers_count,created:it.created_at,
+            topics:it.topics||[],avatar:it.owner?it.owner.avatar_url+"&s=120":null}))};
+      }catch(e){return {login,avatar:null,repos:[],error:true};}
+    }));
+  }catch(e){STATE.people=[];}
+  STATE.peopleLoading=false;renderMain();
+}
+
 /* ---------- scoring ---------- */
 function scoreRepo(repo,kws){
   const text=((repo.full_name||"")+" "+(repo.desc||"")+" "+((repo.topics||[]).join(" "))).toLowerCase();
@@ -407,6 +474,7 @@ const ICONS={
   rec:'<svg viewBox="0 0 24 24"><path d="M12 3l2.5 5.3 5.5.8-4 4 1 5.9-5-2.8-5 2.8 1-5.9-4-4 5.5-.8z"/></svg>',
   saved:'<svg viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4-6 4z"/></svg>',
   history:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>',
+  people:'<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M21 19c0-2.5-1.8-4.5-4-4.5"/></svg>',
   settings:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.5-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.4 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.5 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.5 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.4-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.5-2-1.5c.1-.4.1-.8.1-1.2z"/></svg>'
 };
 function renderTabs(){
@@ -417,6 +485,7 @@ function renderTabs(){
     {id:"discover",label:"Discover"},
     {id:"rec",label:"For you",n:recCount},
     {id:"saved",label:"Saved",n:bmCount},
+    {id:"people",label:"People"},
     {id:"history",label:"History"},
     {id:"settings",label:"Settings"}
   ];
@@ -477,11 +546,50 @@ function renderMain(){
     html+=`<div class="h2">Top new repos · ${sel}</div>`;
     html+=(hist[sel]||[]).map(r=>repoCard(r,{})).join("")||`<div class="empty">No data this day.</div>`;
   }
+  else if(STATE.tab==="people"){
+    html+=`<div class="h2">Followed developers</div>`;
+    html+=`<div class="card"><div class="newproj" style="margin:0">
+      <input id="fuser" class="field" placeholder="GitHub username, e.g. simonw" autocapitalize="none" autocorrect="off">
+      <button class="savebtn" data-addfollow>Follow</button></div>
+      ${pat()?"":'<p class="hint" style="margin-bottom:0">Read-only mode — add a GitHub token in ⚙️ Settings to follow/unfollow from here.</p>'}</div>`;
+    if(STATE.peopleLoading){html+=`<div class="sk"></div><div class="sk"></div><div class="sk"></div>`;}
+    else if(!STATE.followCfg){
+      html+=`<div class="empty"><span class="big">👥</span>Couldn't load <b>watch-config.json</b>.<br>Make sure it's in your repo next to index.html.</div>`;}
+    else if(!((STATE.followCfg.follow||[]).length)){
+      html+=`<div class="empty"><span class="big">👥</span>No one followed yet.<br>Add a username above — new repos &amp; releases will ping your Telegram.</div>`;}
+    else{
+      html+=(STATE.people||[]).map(p=>{
+        const av=p.avatar?`<img class="av" src="${esc(p.avatar)}" loading="lazy" decoding="async">`:`<div class="av fb">${esc((p.login||"?")[0].toUpperCase())}</div>`;
+        return `<div class="card" data-url="https://github.com/${esc(p.login)}">
+          <div class="row">${av}
+          <div class="body"><div class="nm">@${esc(p.login)}</div>
+          <div class="desc">${p.error?"Couldn't load activity — check the username.":"Recently active repos below · tap to open profile"}</div>
+          <button class="rmlink" data-unfollow="${esc(p.login)}">Unfollow</button></div></div></div>`
+          +(p.repos||[]).map(r=>repoCard(r,{})).join("");
+      }).join("");
+      html+=`<p class="hint">New repos &amp; releases ping Telegram instantly; commits arrive in the daily digest. Changes here sync to <b>watch-config.json</b> in your repo.</p>`;
+    }
+  }
   else if(STATE.tab==="settings"){
+    if(!STATE.followCfg&&!STATE._cfgTried){STATE._cfgTried=true;
+      cfgRead().then(({cfg})=>{STATE.followCfg=cfg;if(STATE.tab==="settings")renderMain();});}
+    const ri=repoInfo();
+    const akw=STATE.followCfg&&Array.isArray(STATE.followCfg.keywords)?STATE.followCfg.keywords.join(", "):"";
     html+=`<div class="h2">Tune “For you”</div>
-      <p class="hint" style="margin-top:0">Comma-separated keywords from your current projects. Repos matching 2+ get flagged.</p>
-      <textarea class="field" id="intsField" rows="5">${esc(getInterestsRaw())}</textarea>
+      <p class="hint" style="margin-top:0">Comma-separated keywords, stored on this device. Repos matching 2+ get flagged in the app.</p>
+      <textarea class="field" id="intsField" rows="4">${esc(getInterestsRaw())}</textarea>
       <button class="savebtn" id="saveInts">Save interests</button>
+
+      <div class="h2" style="margin-top:22px">Telegram alert keywords</div>
+      <p class="hint" style="margin-top:0">Synced to <b>watch-config.json</b> in your repo — the notifier pings you when a new repo matches any of these (max 10).</p>
+      <textarea class="field" id="alertKw" rows="3" placeholder="${STATE.followCfg?"":"loading from repo…"}">${esc(akw)}</textarea>
+      <button class="savebtn" data-savealerts>Save alert keywords</button>
+
+      <div class="h2" style="margin-top:22px">GitHub sync</div>
+      <p class="hint" style="margin-top:0">Needed to edit alerts &amp; follows from the app. Create a <b>fine-grained token</b> (GitHub → Settings → Developer settings) scoped to <b>only</b> ${ri?`<b>${esc(ri.owner)}/${esc(ri.repo)}</b>`:"your radar repo"} with <b>Contents: Read &amp; write</b>. It's stored only in this browser.</p>
+      <input class="field" type="password" id="patField" placeholder="${pat()?"Token saved ✓ — paste to replace":"github_pat_…"}" autocomplete="off">
+      <button class="savebtn" data-savepat>${pat()?"Update token":"Save token"}</button>
+      ${pat()?'<button class="rmlink" data-clearpat style="display:block;margin-top:10px">Remove token from this device</button>':""}
       <p class="hint">• Auto-refreshes hourly while open, plus every time you open it.<br>
       • Bookmarks &amp; history are stored in this browser only — open the same URL on another device to start its own set.<br>
       • Data: GitHub Search API (live, unauthenticated ~10 req/min).</p>`;
@@ -493,7 +601,9 @@ function renderAll(){renderMeta();renderTabs();renderMain();}
 /* ---------- events ---------- */
 document.addEventListener("click",e=>{
   const tab=e.target.closest("[data-tab]");
-  if(tab){STATE.tab=tab.dataset.tab;renderAll(false);window.scrollTo({top:0});return;}
+  if(tab){STATE.tab=tab.dataset.tab;
+    if(STATE.tab==="people"&&!STATE.people&&!STATE.peopleLoading)loadPeople();
+    renderAll(false);window.scrollTo({top:0});return;}
   const seg=e.target.closest("[data-range]");
   if(seg){STATE.range=seg.dataset.range;renderAll(false);return;}
   const star=e.target.closest("[data-fn]");
@@ -522,6 +632,27 @@ document.addEventListener("click",e=>{
   if(e.target.id==="saveInts"||e.target.closest("#saveInts")){
     localStorage.setItem(LS.interests,$("#intsField").value);
     STATE.tab="rec";renderAll(false);return;}
+  if(e.target.closest("[data-addfollow]")){
+    const u=($("#fuser").value||"").trim().replace(/^@/,"");
+    if(!u){toast("Type a username first");return;}
+    cfgWrite(c=>{if(!c.follow.includes(u))c.follow.push(u);}).then(ok=>{if(ok)loadPeople(true);});
+    return;}
+  const uf=e.target.closest("[data-unfollow]");
+  if(uf){
+    const u=uf.dataset.unfollow;
+    cfgWrite(c=>{c.follow=c.follow.filter(x=>x!==u);}).then(ok=>{if(ok)loadPeople(true);});
+    return;}
+  if(e.target.closest("[data-savealerts]")){
+    const kws=($("#alertKw").value||"").split(",").map(s=>s.trim()).filter(Boolean).slice(0,10);
+    cfgWrite(c=>{c.keywords=kws;});
+    return;}
+  if(e.target.closest("[data-savepat]")){
+    const v=($("#patField").value||"").trim();
+    if(!v){toast("Paste a token first");return;}
+    localStorage.setItem("ghr_pat_v1",v);STATE._cfgTried=false;STATE.followCfg=null;
+    toast("Token saved on this device");renderMain();return;}
+  if(e.target.closest("[data-clearpat]")){
+    localStorage.removeItem("ghr_pat_v1");toast("Token removed");renderMain();return;}
   if(e.target.id==="refresh"||e.target.closest("#refresh")){refresh();return;}
   // whole card is tappable → open repo (buttons/links above already returned)
   const card=e.target.closest(".card[data-url]");
@@ -537,6 +668,11 @@ document.addEventListener("keydown",e=>{
     if(name&&SHEET)saveTo(SHEET,name);
   }
   if(e.key==="Escape"&&SHEET)closeSheet();
+  if(e.key==="Enter"&&e.target.id==="fuser"){
+    e.preventDefault();
+    const u=(e.target.value||"").trim().replace(/^@/,"");
+    if(u)cfgWrite(c=>{if(!c.follow.includes(u))c.follow.push(u);}).then(ok=>{if(ok)loadPeople(true);});
+  }
 });
 
 /* instant paint from cache, then revalidate in background */

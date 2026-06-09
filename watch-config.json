@@ -1,0 +1,12 @@
+{
+  "keywords": ["vibe coding", "ai agent", "mcp server", "claude", "copilot", "llm framework", "prompt engineering", "rag"],
+  "follow": [],
+  "digestHourUTC": 23,
+  "reportHoursUTC": [0, 12],
+  "_help": {
+    "keywords": "Up to 10 phrases. A Telegram ping fires when a NEW repo matching any of these (in name/description/topics) is created. Multi-word phrases are matched as exact phrases.",
+    "follow": "GitHub usernames, e.g. [\"torvalds\", \"simonw\"]. New repos & releases ping instantly; their commit activity is bundled into one daily digest.",
+    "digestHourUTC": "Hour (UTC) for the daily commit digest. 23 UTC = 6 AM GMT+7.",
+    "reportHoursUTC": "UTC hours for the 12-hour new-repo reports. [0,12] = 7 AM & 7 PM GMT+7."
+  }
+}
